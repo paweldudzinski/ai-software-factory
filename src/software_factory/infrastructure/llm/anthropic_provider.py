@@ -9,17 +9,18 @@ from anthropic.types import (
     RedactedThinkingBlock,
 )
 from anthropic.types import TextBlock as AnthropicTextBlock
-from anthropic.types import ThinkingBlock
+from anthropic.types import TextBlockParam, ThinkingBlock, ToolResultBlockParam
 from anthropic.types import ToolUseBlock as AnthropicToolUseBlock
-from anthropic.types import UserMessageParam
-from anthropic.types import (
-    TextBlockParam,
-    ToolUseBlockParam,
-    ToolResultBlockParam,
-)
+from anthropic.types import ToolUseBlockParam, UserMessageParam
 
 from software_factory.application.ports.llm_provider import LLMProviderError
-from software_factory.domain.llm.blocks import ContentBlock, TextBlock, ToolUseBlock, ToolResultBlock, MessageBlock
+from software_factory.domain.llm.blocks import (
+    ContentBlock,
+    MessageBlock,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+)
 from software_factory.domain.llm.message import LLMMessage, MessageRole
 from software_factory.domain.llm.request import LLMRequest
 from software_factory.domain.llm.response import LLMResponse, LLMUsage, StopReason
@@ -30,11 +31,7 @@ _MISSING_CREDENTIALS = (
     "variable or log in with `ant auth login`."
 )
 
-type AnthropicContentBlock = (
-    TextBlockParam
-    | ToolUseBlockParam
-    | ToolResultBlockParam
-)
+type AnthropicContentBlock = (TextBlockParam | ToolUseBlockParam | ToolResultBlockParam)
 
 
 class AnthropicProviderError(LLMProviderError):
@@ -58,7 +55,7 @@ class AnthropicProvider:
 
     async def generate(self, request: LLMRequest) -> LLMResponse:
         try:
-            message = await self._client.create(
+            message = await self._client.messages.create(
                 model=request.model,
                 max_tokens=request.max_tokens,
                 messages=self._to_api_messages(request),
@@ -106,18 +103,21 @@ class AnthropicProvider:
                     tool_use_id=block.tool_use_id,
                     content=block.content,
                 )
+            case _:
+                raise TypeError(f"Unsupported message block: {type(block).__name__}")
 
     def _to_api_message(self, message: LLMMessage) -> MessageParam:
         content_with_blocks = [
-            self._to_api_content_block(block)
-            for block in message.content
+            self._to_api_content_block(block) for block in message.content
         ]
 
         match message.role:
             case MessageRole.USER:
                 return UserMessageParam(role="user", content=content_with_blocks)
             case MessageRole.ASSISTANT:
-                return AssistantMessageParam(role="assistant", content=content_with_blocks)
+                return AssistantMessageParam(
+                    role="assistant", content=content_with_blocks
+                )
 
     @classmethod
     def _to_response(cls, message: Message) -> LLMResponse:
