@@ -12,9 +12,14 @@ from anthropic.types import TextBlock as AnthropicTextBlock
 from anthropic.types import ThinkingBlock
 from anthropic.types import ToolUseBlock as AnthropicToolUseBlock
 from anthropic.types import UserMessageParam
+from anthropic.types import (
+    TextBlockParam,
+    ToolUseBlockParam,
+    ToolResultBlockParam,
+)
 
 from software_factory.application.ports.llm_provider import LLMProviderError
-from software_factory.domain.llm.blocks import ContentBlock, TextBlock, ToolUseBlock
+from software_factory.domain.llm.blocks import ContentBlock, TextBlock, ToolUseBlock, ToolResultBlock, MessageBlock
 from software_factory.domain.llm.message import LLMMessage, MessageRole
 from software_factory.domain.llm.request import LLMRequest
 from software_factory.domain.llm.response import LLMResponse, LLMUsage, StopReason
@@ -23,6 +28,12 @@ from software_factory.domain.types import JSONValue
 _MISSING_CREDENTIALS = (
     "No Anthropic credentials found. Set the ANTHROPIC_API_KEY environment "
     "variable or log in with `ant auth login`."
+)
+
+type AnthropicContentBlock = (
+    TextBlockParam
+    | ToolUseBlockParam
+    | ToolResultBlockParam
 )
 
 
@@ -47,7 +58,7 @@ class AnthropicProvider:
 
     async def generate(self, request: LLMRequest) -> LLMResponse:
         try:
-            message = await self._client.messages.create(
+            message = await self._client.create(
                 model=request.model,
                 max_tokens=request.max_tokens,
                 messages=self._to_api_messages(request),
@@ -74,17 +85,39 @@ class AnthropicProvider:
             raise AnthropicProviderError(_MISSING_CREDENTIALS) from exc
         return self._to_response(message)
 
-    @classmethod
-    def _to_api_messages(cls, request: LLMRequest) -> list[MessageParam]:
-        return [cls._to_api_message(message) for message in request.messages]
+    def _to_api_messages(self, request: LLMRequest) -> list[MessageParam]:
+        return [self._to_api_message(message) for message in request.messages]
 
     @staticmethod
-    def _to_api_message(message: LLMMessage) -> MessageParam:
+    def _to_api_content_block(block: MessageBlock) -> AnthropicContentBlock:
+        match block:
+            case TextBlock():
+                return TextBlockParam(type="text", text=block.text)
+            case ToolUseBlock():
+                return ToolUseBlockParam(
+                    type="tool_use",
+                    id=block.tool_use_id,
+                    name=block.tool_name,
+                    input=dict(block.args),
+                )
+            case ToolResultBlock():
+                return ToolResultBlockParam(
+                    type="tool_result",
+                    tool_use_id=block.tool_use_id,
+                    content=block.content,
+                )
+
+    def _to_api_message(self, message: LLMMessage) -> MessageParam:
+        content_with_blocks = [
+            self._to_api_content_block(block)
+            for block in message.content
+        ]
+
         match message.role:
             case MessageRole.USER:
-                return UserMessageParam(role="user", content=message.content)
+                return UserMessageParam(role="user", content=content_with_blocks)
             case MessageRole.ASSISTANT:
-                return AssistantMessageParam(role="assistant", content=message.content)
+                return AssistantMessageParam(role="assistant", content=content_with_blocks)
 
     @classmethod
     def _to_response(cls, message: Message) -> LLMResponse:
