@@ -16,6 +16,10 @@ dependencies = [
 
 [project.optional-dependencies]
 dev = [
+    "black>=26",
+    "httpx2>=2",
+    "isort>=9",
+    "mypy>=2",
     "pytest>=8",
 ]
 
