@@ -1,4 +1,5 @@
 import asyncio
+import json
 from typing import Any
 from unittest.mock import AsyncMock, MagicMock
 
@@ -12,7 +13,12 @@ from software_factory.application.ports.llm_provider import (
     LLMProvider,
     LLMProviderError,
 )
-from software_factory.domain.llm.blocks import TextBlock, ToolResultBlock, ToolUseBlock
+from software_factory.domain.llm.blocks import (
+    MessageBlock,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+)
 from software_factory.domain.llm.message import LLMMessage, MessageRole
 from software_factory.domain.llm.request import LLMRequest
 from software_factory.domain.llm.response import LLMResponse, StopReason
@@ -80,6 +86,85 @@ def make_request(**overrides: Any) -> LLMRequest:
 
 def generate(provider: AnthropicProvider, request: LLMRequest) -> LLMResponse:
     return asyncio.run(provider.generate(request))
+
+
+# --- content block mapping (domain -> SDK) ----------------------------------
+
+
+def to_api(block: MessageBlock) -> dict[str, Any]:
+    """Map one domain block; TypedDicts are plain dicts at runtime."""
+    return dict(AnthropicProvider._to_api_content_block(block))
+
+
+def test_converts_text_block() -> None:
+    assert to_api(TextBlock(text="Hello")) == {"type": "text", "text": "Hello"}
+
+
+def test_converts_tool_use_block() -> None:
+    args: dict[str, JSONValue] = {
+        "query": "pydantic",
+        "limit": 5,
+        "ratio": 0.5,
+        "strict": True,
+        "cursor": None,
+        "filters": {"lang": ["en", "pl"]},
+    }
+    block = ToolUseBlock(tool_name="search", args=args, tool_use_id="toolu_1")
+
+    assert to_api(block) == {
+        "type": "tool_use",
+        "id": "toolu_1",
+        "name": "search",
+        "input": args,
+    }
+
+
+def test_converts_tool_use_block_with_empty_args() -> None:
+    block = ToolUseBlock(tool_name="now", args={}, tool_use_id="toolu_1")
+
+    assert to_api(block)["input"] == {}
+
+
+def test_tool_use_input_is_a_copy_of_args() -> None:
+    block = ToolUseBlock(tool_name="search", args={"q": "x"}, tool_use_id="toolu_1")
+
+    api_input = to_api(block)["input"]
+    api_input["q"] = "changed"
+
+    assert block.args == {"q": "x"}
+
+
+def test_converts_tool_result_block() -> None:
+    block = ToolResultBlock(tool_use_id="toolu_1", content="3 results")
+
+    assert to_api(block) == {
+        "type": "tool_result",
+        "tool_use_id": "toolu_1",
+        "content": "3 results",
+    }
+
+
+@pytest.mark.parametrize("content", ["", "  indented\n", "line 1\nline 2"])
+def test_tool_result_content_is_passed_unchanged(content: str) -> None:
+    block = ToolResultBlock(tool_use_id="toolu_1", content=content)
+
+    assert to_api(block)["content"] == content
+
+
+@pytest.mark.parametrize(
+    "block",
+    [
+        TextBlock(text="Hello"),
+        ToolUseBlock(tool_name="search", args={"q": "x"}, tool_use_id="toolu_1"),
+        ToolResultBlock(tool_use_id="toolu_1", content="ok"),
+    ],
+    ids=lambda block: block.type,
+)
+def test_every_message_block_maps_to_same_api_type(block: MessageBlock) -> None:
+    api_block = to_api(block)
+
+    assert api_block["type"] == block.type
+    assert json.loads(json.dumps(api_block)) == api_block
 
 
 # --- request mapping --------------------------------------------------------
