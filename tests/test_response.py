@@ -122,7 +122,10 @@ def test_keeps_order_of_mixed_blocks() -> None:
 def test_round_trips_through_dump() -> None:
     response = make_response(content=[TEXT, TOOL_USE])
 
-    assert LLMResponse.model_validate(response.model_dump()) == response
+    # total_tokens is computed from the other fields, so it is not dumped back in.
+    data = response.model_dump(exclude_computed_fields=True)
+
+    assert LLMResponse.model_validate(data) == response
 
 
 @pytest.mark.parametrize(

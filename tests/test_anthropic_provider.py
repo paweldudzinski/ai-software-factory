@@ -12,10 +12,11 @@ from software_factory.application.ports.llm_provider import (
     LLMProvider,
     LLMProviderError,
 )
-from software_factory.domain.llm.blocks import TextBlock, ToolUseBlock
+from software_factory.domain.llm.blocks import TextBlock, ToolResultBlock, ToolUseBlock
 from software_factory.domain.llm.message import LLMMessage, MessageRole
 from software_factory.domain.llm.request import LLMRequest
 from software_factory.domain.llm.response import LLMResponse, StopReason
+from software_factory.domain.types import JSONValue
 from software_factory.infrastructure.llm.anthropic_provider import (
     AnthropicProvider,
     AnthropicProviderError,
@@ -112,6 +113,79 @@ def test_maps_request_to_messages_api_params(client: MagicMock) -> None:
         ],
         system="You are a helpful assistant.",
     )
+
+
+def test_maps_tool_use_and_tool_result_blocks(client: MagicMock) -> None:
+    provider, create = make_provider(client, make_message())
+    args: dict[str, JSONValue] = {
+        "query": "pydantic",
+        "filters": {"lang": ["en", "pl"]},
+        "limit": None,
+    }
+    request = make_request(
+        messages=[
+            LLMMessage(role=MessageRole.USER, content=[TextBlock(text="Find docs")]),
+            LLMMessage(
+                role=MessageRole.ASSISTANT,
+                content=[
+                    TextBlock(text="Searching."),
+                    ToolUseBlock(tool_name="search", args=args, tool_use_id="toolu_1"),
+                ],
+            ),
+            LLMMessage(
+                role=MessageRole.USER,
+                content=[
+                    ToolResultBlock(tool_use_id="toolu_1", content="3 results"),
+                    TextBlock(text="Summarize them."),
+                ],
+            ),
+        ]
+    )
+
+    generate(provider, request)
+
+    assert create.await_args is not None
+    assert create.await_args.kwargs["messages"] == [
+        {"role": "user", "content": [{"type": "text", "text": "Find docs"}]},
+        {
+            "role": "assistant",
+            "content": [
+                {"type": "text", "text": "Searching."},
+                {"type": "tool_use", "id": "toolu_1", "name": "search", "input": args},
+            ],
+        },
+        {
+            "role": "user",
+            "content": [
+                {
+                    "type": "tool_result",
+                    "tool_use_id": "toolu_1",
+                    "content": "3 results",
+                },
+                {"type": "text", "text": "Summarize them."},
+            ],
+        },
+    ]
+
+
+def test_tool_result_keeps_empty_content(client: MagicMock) -> None:
+    provider, create = make_provider(client, make_message())
+    request = make_request(
+        messages=[
+            LLMMessage(
+                role=MessageRole.USER,
+                content=[ToolResultBlock(tool_use_id="toolu_1", content="")],
+            )
+        ]
+    )
+
+    generate(provider, request)
+
+    assert create.await_args is not None
+    [message] = create.await_args.kwargs["messages"]
+    assert message["content"] == [
+        {"type": "tool_result", "tool_use_id": "toolu_1", "content": ""}
+    ]
 
 
 def test_omits_system_when_no_system_prompt(client: MagicMock) -> None:

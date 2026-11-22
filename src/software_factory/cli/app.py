@@ -93,7 +93,14 @@ def ask(
         request = LLMRequest(
             model=factory_config.llm.model,
             max_tokens=factory_config.llm.max_output_tokens,
-            messages=[LLMMessage(role=MessageRole.USER, content=prompt)],
+            messages=[
+                LLMMessage(
+                    role=MessageRole.USER,
+                    content=[
+                        TextBlock(text=prompt),
+                    ],
+                )
+            ],
         )
     except ValidationError:
         _fail("Prompt must not be empty.")

@@ -118,6 +118,8 @@ class AnthropicProvider:
                 return AssistantMessageParam(
                     role="assistant", content=content_with_blocks
                 )
+            case _:
+                raise TypeError(f"Unsupported message role: {message.role!r}")
 
     @classmethod
     def _to_response(cls, message: Message) -> LLMResponse:
