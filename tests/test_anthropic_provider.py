@@ -22,6 +22,7 @@ from software_factory.domain.llm.blocks import (
 from software_factory.domain.llm.message import LLMMessage, MessageRole
 from software_factory.domain.llm.request import LLMRequest
 from software_factory.domain.llm.response import LLMResponse, StopReason
+from software_factory.domain.llm.tool_definition import ToolDefinition
 from software_factory.domain.types import JSONValue
 from software_factory.infrastructure.llm.anthropic_provider import (
     AnthropicProvider,
@@ -86,6 +87,58 @@ def make_request(**overrides: Any) -> LLMRequest:
 
 def generate(provider: AnthropicProvider, request: LLMRequest) -> LLMResponse:
     return asyncio.run(provider.generate(request))
+
+
+# --- tool definitions -------------------------------------------------------
+
+
+def test_omits_tools_when_request_has_none(client: MagicMock) -> None:
+    provider, create = make_provider(client, make_message())
+
+    generate(provider, make_request())
+
+    assert create.await_args is not None
+    assert create.await_args.kwargs["tools"] is omit
+
+
+def test_maps_tool_definitions_in_order(client: MagicMock) -> None:
+    search_schema: dict[str, JSONValue] = {
+        "type": "object",
+        "properties": {"query": {"type": "string"}},
+        "required": ["query"],
+    }
+    no_args_schema: dict[str, JSONValue] = {"type": "object", "properties": {}}
+    provider, create = make_provider(client, make_message())
+    request = make_request(
+        tools=[
+            ToolDefinition(
+                name="search",
+                description="Searches the docs.",
+                input_schema=search_schema,
+            ),
+            ToolDefinition(
+                name="get_python_version",
+                description="Returns the installed Python version.",
+                input_schema=no_args_schema,
+            ),
+        ]
+    )
+
+    generate(provider, request)
+
+    assert create.await_args is not None
+    assert create.await_args.kwargs["tools"] == [
+        {
+            "name": "search",
+            "description": "Searches the docs.",
+            "input_schema": search_schema,
+        },
+        {
+            "name": "get_python_version",
+            "description": "Returns the installed Python version.",
+            "input_schema": no_args_schema,
+        },
+    ]
 
 
 # --- content block mapping (domain -> SDK) ----------------------------------
@@ -197,6 +250,7 @@ def test_maps_request_to_messages_api_params(client: MagicMock) -> None:
             },
         ],
         system="You are a helpful assistant.",
+        tools=omit,
     )
 
 

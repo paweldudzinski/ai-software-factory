@@ -9,9 +9,15 @@ from anthropic.types import (
     RedactedThinkingBlock,
 )
 from anthropic.types import TextBlock as AnthropicTextBlock
-from anthropic.types import TextBlockParam, ThinkingBlock, ToolResultBlockParam
+from anthropic.types import (
+    TextBlockParam,
+    ThinkingBlock,
+    ToolParam,
+    ToolResultBlockParam,
+)
 from anthropic.types import ToolUseBlock as AnthropicToolUseBlock
 from anthropic.types import ToolUseBlockParam, UserMessageParam
+from anthropic.types.tool_param import InputSchema
 
 from software_factory.application.ports.llm_provider import LLMProviderError
 from software_factory.domain.llm.blocks import (
@@ -24,6 +30,7 @@ from software_factory.domain.llm.blocks import (
 from software_factory.domain.llm.message import LLMMessage, MessageRole
 from software_factory.domain.llm.request import LLMRequest
 from software_factory.domain.llm.response import LLMResponse, LLMUsage, StopReason
+from software_factory.domain.llm.tool_definition import ToolDefinition
 from software_factory.domain.types import JSONValue
 
 _MISSING_CREDENTIALS = (
@@ -62,6 +69,7 @@ class AnthropicProvider:
                 system=(
                     request.system_prompt if request.system_prompt is not None else omit
                 ),
+                tools=self._to_api_tools(request) if request.tools else omit,
             )
         except anthropic.APIStatusError as exc:
             raise AnthropicProviderError(
@@ -84,6 +92,20 @@ class AnthropicProvider:
 
     def _to_api_messages(self, request: LLMRequest) -> list[MessageParam]:
         return [self._to_api_message(message) for message in request.messages]
+
+    @classmethod
+    def _to_api_tools(cls, request: LLMRequest) -> list[ToolParam]:
+        return [cls._to_api_tool(tool) for tool in request.tools]
+
+    @staticmethod
+    def _to_api_tool(tool: ToolDefinition) -> ToolParam:
+        return ToolParam(
+            name=tool.name,
+            description=tool.description,
+            # ToolDefinition guarantees a JSON Schema with "type": "object",
+            # which is what the SDK's InputSchema describes.
+            input_schema=cast(InputSchema, tool.input_schema),
+        )
 
     @staticmethod
     def _to_api_content_block(block: MessageBlock) -> AnthropicContentBlock:

@@ -6,6 +6,7 @@ from pydantic import ValidationError
 from software_factory.domain.llm.blocks import TextBlock
 from software_factory.domain.llm.message import LLMMessage, MessageRole
 from software_factory.domain.llm.request import LLMRequest
+from software_factory.domain.llm.tool_definition import ToolDefinition
 
 USER_MESSAGE = LLMMessage(role=MessageRole.USER, content=[TextBlock(text="Hello")])
 
@@ -118,3 +119,56 @@ def test_is_immutable() -> None:
 
     with pytest.raises(ValidationError):
         request.max_tokens = 2048
+
+
+# --- tools ------------------------------------------------------------------
+
+
+def make_tool(name: str) -> ToolDefinition:
+    return ToolDefinition(
+        name=name,
+        description=f"The {name} tool.",
+        input_schema={"type": "object", "properties": {}},
+    )
+
+
+def test_has_no_tools_by_default() -> None:
+    assert make_request().tools == []
+
+
+def test_default_tools_are_not_shared() -> None:
+    assert make_request().tools is not make_request().tools
+
+
+def test_accepts_tools_in_order() -> None:
+    tools = [make_tool("search"), make_tool("read_file")]
+
+    request = make_request(tools=tools)
+
+    assert request.tools == tools
+
+
+def test_parses_tools_from_dicts() -> None:
+    request = make_request(
+        tools=[
+            {
+                "name": "search",
+                "description": "The search tool.",
+                "input_schema": {"type": "object", "properties": {}},
+            }
+        ]
+    )
+
+    assert request.tools == [make_tool("search")]
+
+
+def test_rejects_duplicate_tool_names() -> None:
+    tools = [make_tool("search"), make_tool("read_file"), make_tool("search")]
+
+    with pytest.raises(ValidationError, match="duplicate tool names: search"):
+        make_request(tools=tools)
+
+
+def test_rejects_invalid_tool() -> None:
+    with pytest.raises(ValidationError, match=r"tools\.0\.input_schema"):
+        make_request(tools=[{"name": "search", "description": "x", "input_schema": {}}])
