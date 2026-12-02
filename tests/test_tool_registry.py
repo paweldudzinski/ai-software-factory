@@ -18,6 +18,10 @@ class FakeTool:
     def __init__(self, name: str, description: str = "A fake tool.") -> None:
         self.name = name
         self.description = description
+        self.input_schema: dict[str, JSONValue] = {
+            "type": "object",
+            "properties": {},
+        }
 
     async def execute(self, args: dict[str, JSONValue]) -> str:
         return f"{self.name} executed"
