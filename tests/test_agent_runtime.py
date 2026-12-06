@@ -141,6 +141,30 @@ def test_changing_the_history_does_not_change_the_original_request(
     assert request.messages == original_messages
 
 
+@pytest.mark.xfail(
+    reason=(
+        "LLMRequest copies the messages list on validation, so the provider never "
+        "sees the runtime's local history. Rewrite this as a two-call tool loop "
+        "test once the loop exists."
+    ),
+    strict=True,
+)
+def test_appends_assistant_response_to_history(
+    provider: FakeProvider, registry: ToolRegistry
+) -> None:
+    # A fresh copy, so a failing test cannot corrupt the shared REQUEST.
+    request = REQUEST.model_copy(deep=True)
+    original_messages = list(request.messages)
+
+    run(provider, registry, request)
+
+    history = sent_request(provider).messages
+    assert len(history) == len(original_messages) + 1
+    assert history[-1].role is MessageRole.ASSISTANT
+    assert history[-1].content == RESPONSE.content
+    assert request.messages == original_messages
+
+
 # --- response ----------------------------------------------------------------
 
 

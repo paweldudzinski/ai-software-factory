@@ -4,6 +4,7 @@ from software_factory.application.ports.llm_provider import LLMProvider
 from software_factory.domain.llm.request import LLMRequest
 from software_factory.domain.llm.response import LLMResponse
 from software_factory.domain.llm.tool_definition import ToolDefinition
+from software_factory.domain.llm.message import LLMMessage, MessageRole
 
 
 class AgentRuntime:
@@ -27,7 +28,17 @@ class AgentRuntime:
             tools=self._build_tool_definitions(),
         )
 
-        return await self._provider.generate(runtime_request)
+        response = await self._provider.generate(runtime_request)
+
+        messages.append(
+            LLMMessage(
+                role=MessageRole.ASSISTANT,
+                content=list(response.content),
+            )
+        )
+
+        return response
+
 
     def _build_tool_definitions(self) -> list[ToolDefinition]:
         tool_definitions: list[ToolDefinition] = []
