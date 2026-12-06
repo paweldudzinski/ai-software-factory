@@ -22,7 +22,7 @@ class AgentRuntime:
         runtime_request = LLMRequest(
             model=request.model,
             system_prompt=request.system_prompt,
-            messages=request.messages,
+            messages=messages,
             max_tokens=request.max_tokens,
             tools=self._build_tool_definitions(),
         )
