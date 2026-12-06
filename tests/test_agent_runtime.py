@@ -113,6 +113,34 @@ def test_does_not_change_the_callers_request(
     assert REQUEST.tools == []
 
 
+# --- conversation history ----------------------------------------------------
+
+
+def test_sends_history_with_the_original_messages(
+    provider: FakeProvider, registry: ToolRegistry
+) -> None:
+    run(provider, registry)
+
+    assert sent_request(provider).messages == REQUEST.messages
+
+
+def test_changing_the_history_does_not_change_the_original_request(
+    provider: FakeProvider, registry: ToolRegistry
+) -> None:
+    # A fresh copy, so a failing test cannot corrupt the shared REQUEST.
+    request = REQUEST.model_copy(deep=True)
+    original_messages = list(request.messages)
+
+    run(provider, registry, request)
+    history = sent_request(provider).messages
+    history.append(
+        LLMMessage(role=MessageRole.ASSISTANT, content=[TextBlock(text="Done.")])
+    )
+
+    assert history is not request.messages
+    assert request.messages == original_messages
+
+
 # --- response ----------------------------------------------------------------
 
 

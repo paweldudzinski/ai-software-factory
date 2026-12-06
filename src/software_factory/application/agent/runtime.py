@@ -18,6 +18,7 @@ class AgentRuntime:
         self._max_iterations = max_iterations
 
     async def execute(self, request: LLMRequest) -> LLMResponse:
+        messages = list(request.messages)
         runtime_request = LLMRequest(
             model=request.model,
             system_prompt=request.system_prompt,
