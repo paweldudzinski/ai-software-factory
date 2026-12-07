@@ -279,14 +279,6 @@ def test_returns_response_on_final_stop_reason(
     assert len(provider.requests) == 1
 
 
-@pytest.mark.xfail(
-    reason=(
-        "The runtime appends the assistant reply to the history before checking "
-        "stop_reason, and LLMMessage rejects empty content, so an empty refusal "
-        "raises ValidationError after a successful API call."
-    ),
-    strict=True,
-)
 def test_returns_empty_refusal_response(registry: ToolRegistry) -> None:
     response = FINAL.model_copy(
         update={"content": [], "stop_reason": StopReason.REFUSAL}

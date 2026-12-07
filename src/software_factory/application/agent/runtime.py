@@ -58,13 +58,6 @@ class AgentRuntime:
 
             response = await self._provider.generate(runtime_request)
 
-            messages.append(
-                LLMMessage(
-                    role=MessageRole.ASSISTANT,
-                    content=list(response.content),
-                )
-            )
-
             if response.stop_reason in [
                 StopReason.END_TURN,
                 StopReason.MAX_TOKENS,
@@ -92,6 +85,13 @@ class AgentRuntime:
                     raise RuntimeError(
                         "LLM returned TOOL_USE without any tool use blocks."
                     )
+
+                messages.append(
+                    LLMMessage(
+                        role=MessageRole.ASSISTANT,
+                        content=list(response.content),
+                    )
+                )
 
                 tool_result_blocks: list[MessageBlock] = []
                 for tool_use_block in tool_use_blocks:
