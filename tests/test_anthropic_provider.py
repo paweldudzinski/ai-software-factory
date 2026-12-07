@@ -194,6 +194,20 @@ def test_converts_tool_result_block() -> None:
         "type": "tool_result",
         "tool_use_id": "toolu_1",
         "content": "3 results",
+        "is_error": False,
+    }
+
+
+def test_converts_tool_result_error_block() -> None:
+    block = ToolResultBlock(
+        tool_use_id="toolu_1", content="Tool missing is not registered.", is_error=True
+    )
+
+    assert to_api(block) == {
+        "type": "tool_result",
+        "tool_use_id": "toolu_1",
+        "content": "Tool missing is not registered.",
+        "is_error": True,
     }
 
 
@@ -300,6 +314,7 @@ def test_maps_tool_use_and_tool_result_blocks(client: MagicMock) -> None:
                     "type": "tool_result",
                     "tool_use_id": "toolu_1",
                     "content": "3 results",
+                    "is_error": False,
                 },
                 {"type": "text", "text": "Summarize them."},
             ],
@@ -323,7 +338,12 @@ def test_tool_result_keeps_empty_content(client: MagicMock) -> None:
     assert create.await_args is not None
     [message] = create.await_args.kwargs["messages"]
     assert message["content"] == [
-        {"type": "tool_result", "tool_use_id": "toolu_1", "content": ""}
+        {
+            "type": "tool_result",
+            "tool_use_id": "toolu_1",
+            "content": "",
+            "is_error": False,
+        }
     ]
 
 

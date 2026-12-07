@@ -1,16 +1,29 @@
 import asyncio
+from typing import Any
 
 import pytest
 from pydantic import ValidationError
 
-from software_factory.application.agent.runtime import AgentRuntime
+from software_factory.application.agent.runtime import (
+    AgentRuntime,
+    ContextWindowExceededError,
+    MaxIterationsExceededError,
+    UnsupportedStopReasonError,
+)
 from software_factory.application.agent.tool_registry import ToolRegistry
 from software_factory.application.ports.llm_provider import LLMProviderError
-from software_factory.domain.llm.blocks import TextBlock
+from software_factory.domain.llm.blocks import (
+    ContentBlock,
+    MessageBlock,
+    TextBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+)
 from software_factory.domain.llm.message import LLMMessage, MessageRole
 from software_factory.domain.llm.request import LLMRequest
-from software_factory.domain.llm.response import LLMResponse
+from software_factory.domain.llm.response import LLMResponse, LLMUsage, StopReason
 from software_factory.domain.llm.tool_definition import ToolDefinition
+from software_factory.domain.types import JSONValue
 from tests.test_ask_llm import RESPONSE, FakeProvider
 from tests.test_tool_registry import FakeTool
 
@@ -141,30 +154,6 @@ def test_changing_the_history_does_not_change_the_original_request(
     assert request.messages == original_messages
 
 
-@pytest.mark.xfail(
-    reason=(
-        "LLMRequest copies the messages list on validation, so the provider never "
-        "sees the runtime's local history. Rewrite this as a two-call tool loop "
-        "test once the loop exists."
-    ),
-    strict=True,
-)
-def test_appends_assistant_response_to_history(
-    provider: FakeProvider, registry: ToolRegistry
-) -> None:
-    # A fresh copy, so a failing test cannot corrupt the shared REQUEST.
-    request = REQUEST.model_copy(deep=True)
-    original_messages = list(request.messages)
-
-    run(provider, registry, request)
-
-    history = sent_request(provider).messages
-    assert len(history) == len(original_messages) + 1
-    assert history[-1].role is MessageRole.ASSISTANT
-    assert history[-1].content == RESPONSE.content
-    assert request.messages == original_messages
-
-
 # --- response ----------------------------------------------------------------
 
 
@@ -196,3 +185,329 @@ def test_rejects_invalid_tool_before_calling_provider(
         run(provider, registry)
 
     assert provider.requests == []
+
+
+# --- helpers for the tool loop -----------------------------------------------
+
+
+class ScriptedProvider:
+    """Returns the given responses in order and records every request."""
+
+    def __init__(self, *responses: LLMResponse) -> None:
+        self._responses = list(responses)
+        self.requests: list[LLMRequest] = []
+
+    async def generate(self, request: LLMRequest) -> LLMResponse:
+        self.requests.append(request)
+        return self._responses.pop(0)
+
+
+class RecordingTool:
+    """Tool that records its calls and returns `result` or raises `error`."""
+
+    def __init__(
+        self, name: str, result: str = "ok", error: Exception | None = None
+    ) -> None:
+        self.name = name
+        self.description = f"The {name} tool."
+        self.input_schema: dict[str, JSONValue] = {"type": "object", "properties": {}}
+        self.result = result
+        self.error = error
+        self.calls: list[dict[str, JSONValue]] = []
+
+    async def execute(self, args: dict[str, JSONValue]) -> str:
+        self.calls.append(args)
+        if self.error is not None:
+            raise self.error
+        return self.result
+
+
+def make_response(stop_reason: StopReason, *blocks: ContentBlock) -> LLMResponse:
+    return LLMResponse(
+        content=list(blocks) or [TextBlock(text="Done.")],
+        model="claude-sonnet-5-5",
+        stop_reason=stop_reason,
+        usage=LLMUsage(input_tokens=10, output_tokens=5),
+    )
+
+
+def tool_use(name: str, tool_use_id: str, **args: Any) -> ToolUseBlock:
+    return ToolUseBlock(tool_name=name, args=args, tool_use_id=tool_use_id)
+
+
+FINAL = make_response(StopReason.END_TURN, TextBlock(text="All tests pass."))
+
+
+def run_loop(
+    provider: ScriptedProvider,
+    registry: ToolRegistry,
+    request: LLMRequest = REQUEST,
+    max_iterations: int = 10,
+) -> LLMResponse:
+    runtime = AgentRuntime(provider, registry, max_iterations=max_iterations)
+    return asyncio.run(runtime.execute(request))
+
+
+# --- construction ------------------------------------------------------------
+
+
+@pytest.mark.parametrize("max_iterations", [0, -1])
+def test_rejects_max_iterations_below_one(max_iterations: int) -> None:
+    with pytest.raises(ValueError, match="max_iterations"):
+        AgentRuntime(FakeProvider(), ToolRegistry(), max_iterations=max_iterations)
+
+
+# --- stop reasons ------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    "stop_reason",
+    [
+        StopReason.END_TURN,
+        StopReason.MAX_TOKENS,
+        StopReason.REFUSAL,
+        StopReason.STOP_SEQUENCE,
+    ],
+)
+def test_returns_response_on_final_stop_reason(
+    registry: ToolRegistry, stop_reason: StopReason
+) -> None:
+    response = make_response(stop_reason)
+    provider = ScriptedProvider(response)
+
+    assert run_loop(provider, registry) is response
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.xfail(
+    reason=(
+        "The runtime appends the assistant reply to the history before checking "
+        "stop_reason, and LLMMessage rejects empty content, so an empty refusal "
+        "raises ValidationError after a successful API call."
+    ),
+    strict=True,
+)
+def test_returns_empty_refusal_response(registry: ToolRegistry) -> None:
+    response = FINAL.model_copy(
+        update={"content": [], "stop_reason": StopReason.REFUSAL}
+    )
+
+    assert run_loop(ScriptedProvider(response), registry) is response
+
+
+def test_raises_on_pause_turn(registry: ToolRegistry) -> None:
+    provider = ScriptedProvider(make_response(StopReason.PAUSE_TURN))
+
+    with pytest.raises(UnsupportedStopReasonError, match="PAUSE_TURN"):
+        run_loop(provider, registry)
+
+
+def test_raises_when_context_window_is_exceeded(registry: ToolRegistry) -> None:
+    provider = ScriptedProvider(make_response(StopReason.MODEL_CONTEXT_WINDOW_EXCEEDED))
+
+    with pytest.raises(ContextWindowExceededError, match="context window"):
+        run_loop(provider, registry)
+
+
+def test_raises_when_tool_use_has_no_tool_blocks(registry: ToolRegistry) -> None:
+    provider = ScriptedProvider(make_response(StopReason.TOOL_USE))
+
+    with pytest.raises(RuntimeError, match="without any tool use blocks"):
+        run_loop(provider, registry)
+
+
+# --- tool loop ---------------------------------------------------------------
+
+
+def test_executes_requested_tool_and_returns_final_response(
+    registry: ToolRegistry,
+) -> None:
+    pytest_tool = RecordingTool("run_tests", result="5 passed")
+    registry.register(pytest_tool)
+    provider = ScriptedProvider(
+        make_response(
+            StopReason.TOOL_USE, tool_use("run_tests", "toolu_1", path="tests")
+        ),
+        FINAL,
+    )
+
+    response = run_loop(provider, registry)
+
+    assert response is FINAL
+    assert pytest_tool.calls == [{"path": "tests"}]
+    assert len(provider.requests) == 2
+
+
+def test_sends_assistant_reply_and_tool_result_in_next_request(
+    registry: ToolRegistry,
+) -> None:
+    registry.register(RecordingTool("run_tests", result="5 passed"))
+    first = make_response(
+        StopReason.TOOL_USE,
+        TextBlock(text="Running the tests."),
+        tool_use("run_tests", "toolu_1"),
+    )
+    provider = ScriptedProvider(first, FINAL)
+
+    run_loop(provider, registry)
+
+    first_request, second_request = provider.requests
+    assert first_request.messages == REQUEST.messages
+    assert second_request.messages == [
+        *REQUEST.messages,
+        LLMMessage(role=MessageRole.ASSISTANT, content=list(first.content)),
+        LLMMessage(
+            role=MessageRole.USER,
+            content=[ToolResultBlock(tool_use_id="toolu_1", content="5 passed")],
+        ),
+    ]
+
+
+def test_loop_does_not_change_the_original_request(registry: ToolRegistry) -> None:
+    registry.register(RecordingTool("run_tests"))
+    request = REQUEST.model_copy(deep=True)
+    original_messages = list(request.messages)
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1")),
+        FINAL,
+    )
+
+    run_loop(provider, registry, request)
+
+    assert request.messages == original_messages
+
+
+def test_sends_tool_definitions_in_every_request(registry: ToolRegistry) -> None:
+    registry.register(RecordingTool("run_tests"))
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1")),
+        FINAL,
+    )
+
+    run_loop(provider, registry)
+
+    first_request, second_request = provider.requests
+    assert [tool.name for tool in first_request.tools] == ["run_tests"]
+    assert second_request.tools == first_request.tools
+
+
+def test_executes_all_tools_from_one_response_in_order(
+    registry: ToolRegistry,
+) -> None:
+    search = RecordingTool("search", result="3 results")
+    read_file = RecordingTool("read_file", result="file contents")
+    registry.register(search)
+    registry.register(read_file)
+    provider = ScriptedProvider(
+        make_response(
+            StopReason.TOOL_USE,
+            tool_use("read_file", "toolu_1", path="a.py"),
+            tool_use("search", "toolu_2", query="runtime"),
+        ),
+        FINAL,
+    )
+
+    run_loop(provider, registry)
+
+    assert read_file.calls == [{"path": "a.py"}]
+    assert search.calls == [{"query": "runtime"}]
+    tool_results = provider.requests[1].messages[-1]
+    assert tool_results.role is MessageRole.USER
+    assert tool_results.content == [
+        ToolResultBlock(tool_use_id="toolu_1", content="file contents"),
+        ToolResultBlock(tool_use_id="toolu_2", content="3 results"),
+    ]
+
+
+def test_runs_several_tool_rounds(registry: ToolRegistry) -> None:
+    tool = RecordingTool("run_tests")
+    registry.register(tool)
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1")),
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_2")),
+        FINAL,
+    )
+
+    assert run_loop(provider, registry) is FINAL
+    assert len(tool.calls) == 2
+    assert len(provider.requests) == 3
+    assert len(provider.requests[2].messages) == len(REQUEST.messages) + 4
+
+
+# --- tool errors -------------------------------------------------------------
+
+
+def last_tool_result(provider: ScriptedProvider) -> MessageBlock:
+    return provider.requests[-1].messages[-1].content[0]
+
+
+def test_reports_unknown_tool_to_the_model(registry: ToolRegistry) -> None:
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("missing", "toolu_1")),
+        FINAL,
+    )
+
+    assert run_loop(provider, registry) is FINAL
+    assert last_tool_result(provider) == ToolResultBlock(
+        tool_use_id="toolu_1",
+        content="Tool missing is not registered.",
+        is_error=True,
+    )
+
+
+def test_reports_tool_value_error_to_the_model(registry: ToolRegistry) -> None:
+    registry.register(
+        RecordingTool(
+            "run_tests", error=ValueError("This tool does not accept arguments.")
+        )
+    )
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1", x=1)),
+        FINAL,
+    )
+
+    assert run_loop(provider, registry) is FINAL
+    assert last_tool_result(provider) == ToolResultBlock(
+        tool_use_id="toolu_1",
+        content="This tool does not accept arguments.",
+        is_error=True,
+    )
+
+
+def test_propagates_unexpected_tool_error(registry: ToolRegistry) -> None:
+    registry.register(RecordingTool("run_tests", error=RuntimeError("disk full")))
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1")),
+        FINAL,
+    )
+
+    with pytest.raises(RuntimeError, match="disk full"):
+        run_loop(provider, registry)
+
+    assert len(provider.requests) == 1
+
+
+# --- max iterations ----------------------------------------------------------
+
+
+def test_stops_after_max_iterations(registry: ToolRegistry) -> None:
+    tool = RecordingTool("run_tests")
+    registry.register(tool)
+    provider = ScriptedProvider(
+        *(
+            make_response(StopReason.TOOL_USE, tool_use("run_tests", f"toolu_{i}"))
+            for i in range(3)
+        )
+    )
+
+    with pytest.raises(MaxIterationsExceededError, match="3 iterations"):
+        run_loop(provider, registry, max_iterations=3)
+
+    assert len(provider.requests) == 3
+    assert len(tool.calls) == 2
+
+
+def test_single_iteration_is_enough_without_tools(registry: ToolRegistry) -> None:
+    provider = ScriptedProvider(FINAL)
+
+    assert run_loop(provider, registry, max_iterations=1) is FINAL

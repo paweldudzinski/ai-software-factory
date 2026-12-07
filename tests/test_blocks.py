@@ -118,6 +118,29 @@ def test_tool_result_block_has_tool_result_type() -> None:
     assert block.type == "tool_result"
     assert block.tool_use_id == "toolu_1"
     assert block.content == "3 results"
+    assert block.is_error is False
+
+
+def test_tool_result_block_can_mark_an_error() -> None:
+    block = ToolResultBlock(
+        tool_use_id="toolu_1", content="Tool missing is not registered.", is_error=True
+    )
+
+    assert block.is_error is True
+
+
+def test_tool_result_block_parses_is_error_from_dict() -> None:
+    block = ToolResultBlock.model_validate(
+        {"type": "tool_result", "tool_use_id": "t", "content": "boom", "is_error": True}
+    )
+
+    assert block.is_error is True
+
+
+@pytest.mark.parametrize("is_error", [None, "maybe", 2, [], {}])
+def test_tool_result_block_rejects_non_bool_is_error(is_error: Any) -> None:
+    with pytest.raises(ValidationError, match="is_error"):
+        ToolResultBlock(tool_use_id="toolu_1", content="ok", is_error=is_error)
 
 
 @pytest.mark.parametrize("content", ["", "  indented\n"])
