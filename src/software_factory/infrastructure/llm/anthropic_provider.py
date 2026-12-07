@@ -124,6 +124,7 @@ class AnthropicProvider:
                     type="tool_result",
                     tool_use_id=block.tool_use_id,
                     content=block.content,
+                    is_error=block.is_error,
                 )
             case _:
                 raise TypeError(f"Unsupported message block: {type(block).__name__}")

@@ -1,10 +1,29 @@
-# zarządza historią, komunikacją z LLM i pętlą wykonywania narzędzi
-from software_factory.application.agent.tool_registry import ToolRegistry
+from software_factory.application.agent.tool_registry import (
+    ToolNotFoundError,
+    ToolRegistry,
+)
 from software_factory.application.ports.llm_provider import LLMProvider
-from software_factory.domain.llm.request import LLMRequest
-from software_factory.domain.llm.response import LLMResponse
-from software_factory.domain.llm.tool_definition import ToolDefinition
+from software_factory.domain.llm.blocks import (
+    MessageBlock,
+    ToolResultBlock,
+    ToolUseBlock,
+)
 from software_factory.domain.llm.message import LLMMessage, MessageRole
+from software_factory.domain.llm.request import LLMRequest
+from software_factory.domain.llm.response import LLMResponse, StopReason
+from software_factory.domain.llm.tool_definition import ToolDefinition
+
+
+class MaxIterationsExceededError(Exception):
+    pass
+
+
+class UnsupportedStopReasonError(Exception):
+    pass
+
+
+class ContextWindowExceededError(Exception):
+    pass
 
 
 class AgentRuntime:
@@ -14,31 +33,83 @@ class AgentRuntime:
         tool_registry: ToolRegistry,
         max_iterations: int,
     ) -> None:
+        if max_iterations < 1:
+            raise ValueError("max_iterations must be at least 1.")
+
         self._provider = provider
         self._tool_registry = tool_registry
         self._max_iterations = max_iterations
 
     async def execute(self, request: LLMRequest) -> LLMResponse:
         messages = list(request.messages)
-        runtime_request = LLMRequest(
-            model=request.model,
-            system_prompt=request.system_prompt,
-            messages=messages,
-            max_tokens=request.max_tokens,
-            tools=self._build_tool_definitions(),
-        )
+        tool_definitions = self._build_tool_definitions()
+        iterations = 0
 
-        response = await self._provider.generate(runtime_request)
+        while iterations < self._max_iterations:
+            iterations += 1
 
-        messages.append(
-            LLMMessage(
-                role=MessageRole.ASSISTANT,
-                content=list(response.content),
+            runtime_request = LLMRequest(
+                model=request.model,
+                system_prompt=request.system_prompt,
+                messages=messages,
+                max_tokens=request.max_tokens,
+                tools=tool_definitions,
             )
+
+            response = await self._provider.generate(runtime_request)
+
+            messages.append(
+                LLMMessage(
+                    role=MessageRole.ASSISTANT,
+                    content=list(response.content),
+                )
+            )
+
+            if response.stop_reason in [
+                StopReason.END_TURN,
+                StopReason.MAX_TOKENS,
+                StopReason.REFUSAL,
+                StopReason.STOP_SEQUENCE,
+            ]:
+                return response
+
+            if response.stop_reason == StopReason.PAUSE_TURN:
+                raise UnsupportedStopReasonError(
+                    "Agent Runtime does not support PAUSE_TURN."
+                )
+
+            if response.stop_reason == StopReason.MODEL_CONTEXT_WINDOW_EXCEEDED:
+                raise ContextWindowExceededError("LLM context window limit exceeded.")
+
+            if response.stop_reason == StopReason.TOOL_USE:
+                if iterations >= self._max_iterations:
+                    raise MaxIterationsExceededError(
+                        f"Agent exceeded {self._max_iterations} iterations."
+                    )
+
+                tool_use_blocks = self._extract_tool_use_blocks(response)
+                if not tool_use_blocks:
+                    raise RuntimeError(
+                        "LLM returned TOOL_USE without any tool use blocks."
+                    )
+
+                tool_result_blocks: list[MessageBlock] = []
+                for tool_use_block in tool_use_blocks:
+                    result = await self._execute_tool(tool_use_block)
+                    tool_result_blocks.append(result)
+
+                messages.append(
+                    LLMMessage(
+                        role=MessageRole.USER,
+                        content=tool_result_blocks,
+                    )
+                )
+
+                continue
+
+        raise MaxIterationsExceededError(
+            f"Agent exceeded {self._max_iterations} iterations."
         )
-
-        return response
-
 
     def _build_tool_definitions(self) -> list[ToolDefinition]:
         tool_definitions: list[ToolDefinition] = []
@@ -50,3 +121,24 @@ class AgentRuntime:
             )
             tool_definitions.append(tool_definition)
         return tool_definitions
+
+    def _extract_tool_use_blocks(
+        self,
+        response: LLMResponse,
+    ) -> list[ToolUseBlock]:
+        return [block for block in response.content if isinstance(block, ToolUseBlock)]
+
+    async def _execute_tool(self, tool_use_block: ToolUseBlock) -> ToolResultBlock:
+        try:
+            tool = self._tool_registry.get(tool_use_block.tool_name)
+            result = await tool.execute(tool_use_block.args)
+            return ToolResultBlock(
+                tool_use_id=tool_use_block.tool_use_id,
+                content=result,
+            )
+        except (ToolNotFoundError, ValueError) as exc:
+            return ToolResultBlock(
+                tool_use_id=tool_use_block.tool_use_id,
+                content=str(exc),
+                is_error=True,
+            )
