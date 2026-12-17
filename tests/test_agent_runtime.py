@@ -1,5 +1,5 @@
 import asyncio
-from typing import Any
+from typing import Any, cast
 
 import pytest
 from pydantic import ValidationError
@@ -505,6 +505,49 @@ def test_propagates_unexpected_tool_error(registry: ToolRegistry) -> None:
         run_loop(provider, registry)
 
     assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("result", "type_name"),
+    [
+        pytest.param(42, "int", id="int"),
+        pytest.param(None, "NoneType", id="none"),
+        pytest.param(b"3.13.2", "bytes", id="bytes"),
+        pytest.param(["3 passed"], "list", id="list"),
+        pytest.param({"passed": 3}, "dict", id="dict"),
+    ],
+)
+def test_raises_on_non_string_tool_result(
+    registry: ToolRegistry, result: object, type_name: str
+) -> None:
+    # The Tool protocol promises str, but a tool can still break it at runtime.
+    # That is a bug in the tool, so it must stop the runtime, not reach the model.
+    registry.register(RecordingTool("run_tests", result=cast(str, result)))
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1")),
+        FINAL,
+    )
+
+    with pytest.raises(
+        TypeError, match=f"^Tool run_tests returned {type_name}, expected str.$"
+    ):
+        run_loop(provider, registry)
+
+    assert len(provider.requests) == 1
+
+
+@pytest.mark.parametrize("result", ["", "3 passed"], ids=["empty", "text"])
+def test_accepts_any_string_tool_result(registry: ToolRegistry, result: str) -> None:
+    registry.register(RecordingTool("run_tests", result=result))
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1")),
+        FINAL,
+    )
+
+    assert run_loop(provider, registry) is FINAL
+    assert last_tool_result(provider) == ToolResultBlock(
+        tool_use_id="toolu_1", content=result
+    )
 
 
 # --- argument validation -----------------------------------------------------

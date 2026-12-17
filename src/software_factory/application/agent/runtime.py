@@ -137,6 +137,13 @@ class AgentRuntime:
             tool = self._tool_registry.get(tool_use_block.tool_name)
             validate(instance=tool_use_block.args, schema=tool.input_schema)
             result = await tool.execute(tool_use_block.args)
+
+            if not isinstance(result, str):
+                # A wrong result type is a bug in the tool; the model cannot fix it.
+                raise TypeError(
+                    f"Tool {tool.name} returned {type(result).__name__}, expected str."
+                )
+
             return ToolResultBlock(
                 tool_use_id=tool_use_block.tool_use_id,
                 content=result,
