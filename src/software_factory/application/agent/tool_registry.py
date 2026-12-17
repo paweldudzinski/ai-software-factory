@@ -1,3 +1,5 @@
+from jsonschema.validators import validator_for
+
 from .tool import Tool
 
 
@@ -12,6 +14,10 @@ class ToolRegistry:
     def register(self, tool: Tool) -> None:
         if tool.name in self._tools:
             raise ValueError(f"Tool {tool.name} already registered.")
+        # A broken schema is a bug in the tool: reject it before the model sees it.
+        # validator_for() honours "$schema", so each draft is checked by its rules.
+        validator_class = validator_for(tool.input_schema)
+        validator_class.check_schema(tool.input_schema)
         self._tools[tool.name] = tool
 
     def get(self, tool_name: str) -> Tool:

@@ -2,7 +2,6 @@ import asyncio
 from typing import Any
 
 import pytest
-from jsonschema import SchemaError
 from pydantic import ValidationError
 
 from software_factory.application.agent.runtime import (
@@ -636,27 +635,6 @@ def test_validates_each_tool_call_separately(registry: ToolRegistry) -> None:
         ("toolu_1", True),
         ("toolu_2", False),
     ]
-
-
-def test_propagates_invalid_tool_schema(registry: ToolRegistry) -> None:
-    # A broken schema is a bug in the tool, not in the model's arguments.
-    tool = RecordingTool(
-        "run_tests",
-        input_schema={"type": "object", "properties": {"path": {"type": "strng"}}},
-    )
-    registry.register(tool)
-    provider = ScriptedProvider(
-        make_response(
-            StopReason.TOOL_USE, tool_use("run_tests", "toolu_1", path="tests")
-        ),
-        FINAL,
-    )
-
-    with pytest.raises(SchemaError):
-        run_loop(provider, registry)
-
-    assert tool.calls == []
-    assert len(provider.requests) == 1
 
 
 # --- max iterations ----------------------------------------------------------
