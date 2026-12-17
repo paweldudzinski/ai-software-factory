@@ -10,6 +10,7 @@ from software_factory.application.agent.runtime import (
     MaxIterationsExceededError,
     UnsupportedStopReasonError,
 )
+from software_factory.application.agent.tool import ToolExecutionError
 from software_factory.application.agent.tool_registry import ToolRegistry
 from software_factory.application.ports.llm_provider import LLMProviderError
 from software_factory.domain.llm.blocks import (
@@ -447,7 +448,29 @@ def test_reports_unknown_tool_to_the_model(registry: ToolRegistry) -> None:
     )
 
 
-def test_reports_tool_value_error_to_the_model(registry: ToolRegistry) -> None:
+def test_reports_tool_execution_error_to_the_model(registry: ToolRegistry) -> None:
+    tool = RecordingTool(
+        "get_python_version",
+        error=ToolExecutionError("Could not determine Python version."),
+    )
+    registry.register(tool)
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("get_python_version", "toolu_1")),
+        FINAL,
+    )
+
+    assert run_loop(provider, registry) is FINAL
+    assert len(tool.calls) == 1
+    assert last_tool_result(provider) == ToolResultBlock(
+        tool_use_id="toolu_1",
+        content="Could not determine Python version.",
+        is_error=True,
+    )
+
+
+def test_propagates_tool_value_error(registry: ToolRegistry) -> None:
+    # Only ToolExecutionError is reported to the model; a ValueError signals a
+    # bug, so it must not be swallowed as an ordinary tool failure.
     registry.register(
         RecordingTool(
             "run_tests", error=ValueError("This tool does not accept arguments.")
@@ -458,12 +481,10 @@ def test_reports_tool_value_error_to_the_model(registry: ToolRegistry) -> None:
         FINAL,
     )
 
-    assert run_loop(provider, registry) is FINAL
-    assert last_tool_result(provider) == ToolResultBlock(
-        tool_use_id="toolu_1",
-        content="This tool does not accept arguments.",
-        is_error=True,
-    )
+    with pytest.raises(ValueError, match="does not accept arguments"):
+        run_loop(provider, registry)
+
+    assert len(provider.requests) == 1
 
 
 def test_propagates_unexpected_tool_error(registry: ToolRegistry) -> None:

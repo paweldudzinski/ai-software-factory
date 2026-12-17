@@ -5,6 +5,10 @@ from typing import Protocol
 from software_factory.domain.types import JSONValue
 
 
+class ToolExecutionError(Exception):
+    pass
+
+
 class Tool(Protocol):
     name: str
     description: str
@@ -25,4 +29,7 @@ class GetPythonVersion:
     async def execute(self, args: dict[str, JSONValue]) -> str:
         if args:
             raise ValueError("This tool does not accept arguments.")
-        return platform.python_version()
+        try:
+            return platform.python_version()
+        except OSError as exc:
+            raise ToolExecutionError("Could not determine Python version.") from exc

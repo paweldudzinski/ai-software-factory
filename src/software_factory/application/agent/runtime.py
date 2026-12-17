@@ -1,3 +1,4 @@
+from software_factory.application.agent.tool import ToolExecutionError
 from software_factory.application.agent.tool_registry import (
     ToolNotFoundError,
     ToolRegistry,
@@ -136,7 +137,7 @@ class AgentRuntime:
                 tool_use_id=tool_use_block.tool_use_id,
                 content=result,
             )
-        except (ToolNotFoundError, ValueError) as exc:
+        except (ToolNotFoundError, ToolExecutionError) as exc:
             return ToolResultBlock(
                 tool_use_id=tool_use_block.tool_use_id,
                 content=str(exc),
