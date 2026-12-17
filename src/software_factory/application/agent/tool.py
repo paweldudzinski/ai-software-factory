@@ -27,8 +27,6 @@ class GetPythonVersion:
     }
 
     async def execute(self, args: dict[str, JSONValue]) -> str:
-        if args:
-            raise ValueError("This tool does not accept arguments.")
         try:
             return platform.python_version()
         except OSError as exc:

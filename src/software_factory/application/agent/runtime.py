@@ -1,3 +1,6 @@
+from jsonschema import ValidationError as SchemaValidationError
+from jsonschema import validate
+
 from software_factory.application.agent.tool import ToolExecutionError
 from software_factory.application.agent.tool_registry import (
     ToolNotFoundError,
@@ -132,10 +135,21 @@ class AgentRuntime:
     async def _execute_tool(self, tool_use_block: ToolUseBlock) -> ToolResultBlock:
         try:
             tool = self._tool_registry.get(tool_use_block.tool_name)
+            validate(instance=tool_use_block.args, schema=tool.input_schema)
             result = await tool.execute(tool_use_block.args)
             return ToolResultBlock(
                 tool_use_id=tool_use_block.tool_use_id,
                 content=result,
+            )
+        except SchemaValidationError as exc:
+            # Tell the model what is wrong so it can retry with fixed arguments.
+            return ToolResultBlock(
+                tool_use_id=tool_use_block.tool_use_id,
+                content=(
+                    f"Invalid arguments for tool {tool_use_block.tool_name} "
+                    f"at {exc.json_path}: {exc.message}"
+                ),
+                is_error=True,
             )
         except (ToolNotFoundError, ToolExecutionError) as exc:
             return ToolResultBlock(

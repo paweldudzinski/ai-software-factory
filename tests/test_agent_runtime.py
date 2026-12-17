@@ -2,6 +2,7 @@ import asyncio
 from typing import Any
 
 import pytest
+from jsonschema import SchemaError
 from pydantic import ValidationError
 
 from software_factory.application.agent.runtime import (
@@ -207,11 +208,18 @@ class RecordingTool:
     """Tool that records its calls and returns `result` or raises `error`."""
 
     def __init__(
-        self, name: str, result: str = "ok", error: Exception | None = None
+        self,
+        name: str,
+        result: str = "ok",
+        error: Exception | None = None,
+        input_schema: dict[str, JSONValue] | None = None,
     ) -> None:
         self.name = name
         self.description = f"The {name} tool."
-        self.input_schema: dict[str, JSONValue] = {"type": "object", "properties": {}}
+        self.input_schema: dict[str, JSONValue] = input_schema or {
+            "type": "object",
+            "properties": {},
+        }
         self.result = result
         self.error = error
         self.calls: list[dict[str, JSONValue]] = []
@@ -497,6 +505,157 @@ def test_propagates_unexpected_tool_error(registry: ToolRegistry) -> None:
     with pytest.raises(RuntimeError, match="disk full"):
         run_loop(provider, registry)
 
+    assert len(provider.requests) == 1
+
+
+# --- argument validation -----------------------------------------------------
+
+RUN_TESTS_SCHEMA: dict[str, JSONValue] = {
+    "type": "object",
+    "properties": {
+        "path": {"type": "string"},
+        "options": {
+            "type": "object",
+            "properties": {"verbose": {"type": "boolean"}},
+        },
+    },
+    "required": ["path"],
+    "additionalProperties": False,
+}
+
+
+def run_tests_tool() -> RecordingTool:
+    return RecordingTool("run_tests", result="3 passed", input_schema=RUN_TESTS_SCHEMA)
+
+
+def test_executes_tool_with_valid_arguments(registry: ToolRegistry) -> None:
+    tool = run_tests_tool()
+    registry.register(tool)
+    provider = ScriptedProvider(
+        make_response(
+            StopReason.TOOL_USE,
+            tool_use("run_tests", "toolu_1", path="tests", options={"verbose": True}),
+        ),
+        FINAL,
+    )
+
+    assert run_loop(provider, registry) is FINAL
+    assert tool.calls == [{"path": "tests", "options": {"verbose": True}}]
+    assert last_tool_result(provider) == ToolResultBlock(
+        tool_use_id="toolu_1", content="3 passed"
+    )
+
+
+@pytest.mark.parametrize(
+    ("args", "error"),
+    [
+        pytest.param(
+            {"path": 1},
+            "at $.path: 1 is not of type 'string'",
+            id="wrong-type",
+        ),
+        pytest.param(
+            {},
+            "at $: 'path' is a required property",
+            id="missing-required",
+        ),
+        pytest.param(
+            {"path": "tests", "x": 1},
+            "at $: Additional properties are not allowed ('x' was unexpected)",
+            id="unexpected-property",
+        ),
+        pytest.param(
+            {"path": "tests", "options": {"verbose": "yes"}},
+            "at $.options.verbose: 'yes' is not of type 'boolean'",
+            id="nested-wrong-type",
+        ),
+    ],
+)
+def test_reports_invalid_arguments_to_the_model_without_executing_the_tool(
+    registry: ToolRegistry, args: dict[str, JSONValue], error: str
+) -> None:
+    tool = run_tests_tool()
+    registry.register(tool)
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1", **args)),
+        FINAL,
+    )
+
+    assert run_loop(provider, registry) is FINAL
+    assert tool.calls == []
+    assert last_tool_result(provider) == ToolResultBlock(
+        tool_use_id="toolu_1",
+        content=f"Invalid arguments for tool run_tests {error}",
+        is_error=True,
+    )
+
+
+def test_model_can_retry_with_fixed_arguments(registry: ToolRegistry) -> None:
+    tool = run_tests_tool()
+    registry.register(tool)
+    provider = ScriptedProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1", path=1)),
+        make_response(
+            StopReason.TOOL_USE, tool_use("run_tests", "toolu_2", path="tests")
+        ),
+        FINAL,
+    )
+
+    assert run_loop(provider, registry) is FINAL
+    assert tool.calls == [{"path": "tests"}]
+    assert len(provider.requests) == 3
+    assert provider.requests[1].messages[-1].content[0] == ToolResultBlock(
+        tool_use_id="toolu_1",
+        content="Invalid arguments for tool run_tests at $.path: "
+        "1 is not of type 'string'",
+        is_error=True,
+    )
+    assert last_tool_result(provider) == ToolResultBlock(
+        tool_use_id="toolu_2", content="3 passed"
+    )
+
+
+def test_validates_each_tool_call_separately(registry: ToolRegistry) -> None:
+    tool = run_tests_tool()
+    registry.register(tool)
+    provider = ScriptedProvider(
+        make_response(
+            StopReason.TOOL_USE,
+            tool_use("run_tests", "toolu_1", path=1),
+            tool_use("run_tests", "toolu_2", path="tests"),
+        ),
+        FINAL,
+    )
+
+    assert run_loop(provider, registry) is FINAL
+    assert tool.calls == [{"path": "tests"}]
+    results = provider.requests[-1].messages[-1].content
+    assert [
+        (r.tool_use_id, r.is_error) for r in results if isinstance(r, ToolResultBlock)
+    ] == [
+        ("toolu_1", True),
+        ("toolu_2", False),
+    ]
+
+
+def test_propagates_invalid_tool_schema(registry: ToolRegistry) -> None:
+    # A broken schema is a bug in the tool, not in the model's arguments.
+    tool = RecordingTool(
+        "run_tests",
+        input_schema={"type": "object", "properties": {"path": {"type": "strng"}}},
+    )
+    registry.register(tool)
+    provider = ScriptedProvider(
+        make_response(
+            StopReason.TOOL_USE, tool_use("run_tests", "toolu_1", path="tests")
+        ),
+        FINAL,
+    )
+
+    with pytest.raises(SchemaError):
+        run_loop(provider, registry)
+
+    assert tool.calls == []
     assert len(provider.requests) == 1
 
 
