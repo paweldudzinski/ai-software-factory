@@ -672,14 +672,39 @@ class BlockingTool:
         return "never returned"
 
 
+class BlockingProvider:
+    """
+    Provider that answers from a script, but blocks on call number `block_on`
+    until cancelled, like a slow API call. Records what happened to it.
+    """
+
+    def __init__(self, *responses: LLMResponse, block_on: int) -> None:
+        self._responses = list(responses)
+        self.block_on = block_on
+        self.requests: list[LLMRequest] = []
+        self.started = asyncio.Event()
+        self.cancelled = False
+
+    async def generate(self, request: LLMRequest) -> LLMResponse:
+        self.requests.append(request)
+        if len(self.requests) == self.block_on:
+            self.started.set()
+            try:
+                await asyncio.Event().wait()  # never set: only cancellation ends it
+            except asyncio.CancelledError:
+                self.cancelled = True
+                raise
+        return self._responses.pop(0)
+
+
 def cancel_during(
-    runtime: AgentRuntime, blocking_tool: BlockingTool
+    runtime: AgentRuntime, started: asyncio.Event
 ) -> "asyncio.Task[LLMResponse]":
-    """Start the runtime, cancel it while `blocking_tool` runs, return the task."""
+    """Start the runtime, cancel it once `started` is set, return the task."""
 
     async def scenario() -> "asyncio.Task[LLMResponse]":
         task = asyncio.create_task(runtime.execute(REQUEST))
-        await blocking_tool.started.wait()
+        await started.wait()
         task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await task
@@ -699,7 +724,9 @@ def test_cancellation_during_second_tool_stops_the_sequence(
     provider = ScriptedProvider(three_tool_calls(), FINAL)
     original_messages = list(REQUEST.messages)
 
-    task = cancel_during(AgentRuntime(provider, registry, max_iterations=10), tool_b)
+    task = cancel_during(
+        AgentRuntime(provider, registry, max_iterations=10), tool_b.started
+    )
 
     # CancelledError propagates: the task ends as cancelled, not with an error.
     assert task.cancelled()
@@ -722,10 +749,68 @@ def test_cancellation_reaches_the_running_tool(registry: ToolRegistry) -> None:
     registry.register(RecordingTool("tool_C", result="C ok", call_log=call_log))
     provider = ScriptedProvider(three_tool_calls(), FINAL)
 
-    cancel_during(AgentRuntime(provider, registry, max_iterations=10), tool_b)
+    cancel_during(AgentRuntime(provider, registry, max_iterations=10), tool_b.started)
 
     assert tool_b.cancelled
     assert tool_b.cleaned_up
+
+
+def test_cancellation_during_first_provider_call(registry: ToolRegistry) -> None:
+    tool = RecordingTool("run_tests")
+    registry.register(tool)
+    provider = BlockingProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1")),
+        block_on=1,
+    )
+
+    task = cancel_during(
+        AgentRuntime(provider, registry, max_iterations=10), provider.started
+    )
+
+    # CancelledError propagates and the pending API call sees it.
+    assert task.cancelled()
+    assert provider.cancelled
+    # Nothing happens after the cancelled call: no tools, no more requests.
+    assert tool.calls == []
+    assert len(provider.requests) == 1
+
+
+def test_cancellation_during_provider_call_after_tool_round(
+    registry: ToolRegistry,
+) -> None:
+    tool = RecordingTool("run_tests", result="3 passed")
+    registry.register(tool)
+    provider = BlockingProvider(
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_1")),
+        make_response(StopReason.TOOL_USE, tool_use("run_tests", "toolu_2")),
+        block_on=2,
+    )
+
+    task = cancel_during(
+        AgentRuntime(provider, registry, max_iterations=10), provider.started
+    )
+
+    assert task.cancelled()
+    assert provider.cancelled
+    # The first round completed: the tool ran once and its result was already
+    # sent in the request that got cancelled.
+    assert tool.calls == [{}]
+    assert len(provider.requests) == 2
+    assert provider.requests[1].messages[-1].content == [
+        ToolResultBlock(tool_use_id="toolu_1", content="3 passed")
+    ]
+
+
+def test_runtime_can_be_reused_after_cancellation(registry: ToolRegistry) -> None:
+    # Call 1 is cancelled; call 2 (a fresh execute) gets FINAL.
+    provider = BlockingProvider(FINAL, block_on=1)
+    runtime = AgentRuntime(provider, registry, max_iterations=10)
+
+    cancel_during(runtime, provider.started)
+
+    assert asyncio.run(runtime.execute(REQUEST)) is FINAL
+    # The second run starts from the caller's messages, with nothing left over.
+    assert provider.requests[1].messages == REQUEST.messages
 
 
 # --- argument validation -----------------------------------------------------
