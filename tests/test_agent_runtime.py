@@ -212,6 +212,7 @@ class RecordingTool:
         result: str = "ok",
         error: Exception | None = None,
         input_schema: dict[str, JSONValue] | None = None,
+        call_log: list[str] | None = None,
     ) -> None:
         self.name = name
         self.description = f"The {name} tool."
@@ -222,9 +223,12 @@ class RecordingTool:
         self.result = result
         self.error = error
         self.calls: list[dict[str, JSONValue]] = []
+        # Shared between tools, so a test can check the order across tools.
+        self.call_log = call_log if call_log is not None else []
 
     async def execute(self, args: dict[str, JSONValue]) -> str:
         self.calls.append(args)
+        self.call_log.append(self.name)
         if self.error is not None:
             raise self.error
         return self.result
@@ -548,6 +552,96 @@ def test_accepts_any_string_tool_result(registry: ToolRegistry, result: str) -> 
     assert last_tool_result(provider) == ToolResultBlock(
         tool_use_id="toolu_1", content=result
     )
+
+
+# --- errors in a sequence of tools ------------------------------------------
+
+
+def three_tool_calls() -> LLMResponse:
+    return make_response(
+        StopReason.TOOL_USE,
+        tool_use("tool_A", "toolu_A"),
+        tool_use("tool_B", "toolu_B"),
+        tool_use("tool_C", "toolu_C"),
+    )
+
+
+def register_tools(
+    registry: ToolRegistry,
+    call_log: list[str],
+    a_error: Exception | None = None,
+    b_error: Exception | None = None,
+) -> None:
+    registry.register(
+        RecordingTool("tool_A", result="A ok", error=a_error, call_log=call_log)
+    )
+    registry.register(
+        RecordingTool("tool_B", result="B ok", error=b_error, call_log=call_log)
+    )
+    registry.register(RecordingTool("tool_C", result="C ok", call_log=call_log))
+
+
+def test_expected_tool_error_does_not_stop_the_sequence(
+    registry: ToolRegistry,
+) -> None:
+    call_log: list[str] = []
+    register_tools(
+        registry, call_log, b_error=ToolExecutionError("tool_B could not run.")
+    )
+    provider = ScriptedProvider(three_tool_calls(), FINAL)
+
+    assert run_loop(provider, registry) is FINAL
+
+    assert call_log == ["tool_A", "tool_B", "tool_C"]
+    assert len(provider.requests) == 2
+    tool_results = provider.requests[1].messages[-1]
+    assert tool_results == LLMMessage(
+        role=MessageRole.USER,
+        content=[
+            ToolResultBlock(tool_use_id="toolu_A", content="A ok"),
+            ToolResultBlock(
+                tool_use_id="toolu_B",
+                content="tool_B could not run.",
+                is_error=True,
+            ),
+            ToolResultBlock(tool_use_id="toolu_C", content="C ok"),
+        ],
+    )
+
+
+def test_unexpected_tool_error_stops_the_sequence(registry: ToolRegistry) -> None:
+    call_log: list[str] = []
+    register_tools(registry, call_log, b_error=RuntimeError("tool_B crashed"))
+    provider = ScriptedProvider(three_tool_calls(), FINAL)
+
+    with pytest.raises(RuntimeError, match="tool_B crashed"):
+        run_loop(provider, registry)
+
+    assert call_log == ["tool_A", "tool_B"]
+    # Only the first request: the result of tool_A never reaches the model.
+    assert len(provider.requests) == 1
+    assert provider.requests[0].messages == REQUEST.messages
+
+
+def test_unexpected_error_after_expected_error_stops_the_sequence(
+    registry: ToolRegistry,
+) -> None:
+    call_log: list[str] = []
+    register_tools(
+        registry,
+        call_log,
+        a_error=ToolExecutionError("tool_A could not run."),
+        b_error=RuntimeError("tool_B crashed"),
+    )
+    provider = ScriptedProvider(three_tool_calls(), FINAL)
+
+    with pytest.raises(RuntimeError, match="tool_B crashed"):
+        run_loop(provider, registry)
+
+    assert call_log == ["tool_A", "tool_B"]
+    # The error result of tool_A is not sent as a partial message either.
+    assert len(provider.requests) == 1
+    assert provider.requests[0].messages == REQUEST.messages
 
 
 # --- argument validation -----------------------------------------------------
