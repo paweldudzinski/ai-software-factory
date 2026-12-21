@@ -644,6 +644,90 @@ def test_unexpected_error_after_expected_error_stops_the_sequence(
     assert provider.requests[0].messages == REQUEST.messages
 
 
+# --- cancellation ------------------------------------------------------------
+
+
+class BlockingTool:
+    """Tool that blocks until cancelled and records what happened to it."""
+
+    def __init__(self, name: str, call_log: list[str]) -> None:
+        self.name = name
+        self.description = f"The {name} tool."
+        self.input_schema: dict[str, JSONValue] = {"type": "object", "properties": {}}
+        self.call_log = call_log
+        self.started = asyncio.Event()
+        self.cancelled = False
+        self.cleaned_up = False
+
+    async def execute(self, args: dict[str, JSONValue]) -> str:
+        self.call_log.append(self.name)
+        self.started.set()
+        try:
+            await asyncio.Event().wait()  # never set: only cancellation ends it
+        except asyncio.CancelledError:
+            self.cancelled = True
+            raise
+        finally:
+            self.cleaned_up = True
+        return "never returned"
+
+
+def cancel_during(
+    runtime: AgentRuntime, blocking_tool: BlockingTool
+) -> "asyncio.Task[LLMResponse]":
+    """Start the runtime, cancel it while `blocking_tool` runs, return the task."""
+
+    async def scenario() -> "asyncio.Task[LLMResponse]":
+        task = asyncio.create_task(runtime.execute(REQUEST))
+        await blocking_tool.started.wait()
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        return task
+
+    return asyncio.run(scenario())
+
+
+def test_cancellation_during_second_tool_stops_the_sequence(
+    registry: ToolRegistry,
+) -> None:
+    call_log: list[str] = []
+    registry.register(RecordingTool("tool_A", result="A ok", call_log=call_log))
+    tool_b = BlockingTool("tool_B", call_log)
+    registry.register(tool_b)
+    registry.register(RecordingTool("tool_C", result="C ok", call_log=call_log))
+    provider = ScriptedProvider(three_tool_calls(), FINAL)
+    original_messages = list(REQUEST.messages)
+
+    task = cancel_during(AgentRuntime(provider, registry, max_iterations=10), tool_b)
+
+    # CancelledError propagates: the task ends as cancelled, not with an error.
+    assert task.cancelled()
+    # The sequence stops at tool_B: tool_C never starts.
+    assert call_log == ["tool_A", "tool_B"]
+    # No partial results: the provider got only the first request.
+    assert len(provider.requests) == 1
+    assert provider.requests[0].messages == original_messages
+    # The caller's request is untouched.
+    assert REQUEST.messages == original_messages
+
+
+def test_cancellation_reaches_the_running_tool(registry: ToolRegistry) -> None:
+    # The tool sees CancelledError, so it can clean up (close files, kill
+    # processes) before the cancellation goes on to the caller.
+    call_log: list[str] = []
+    registry.register(RecordingTool("tool_A", result="A ok", call_log=call_log))
+    tool_b = BlockingTool("tool_B", call_log)
+    registry.register(tool_b)
+    registry.register(RecordingTool("tool_C", result="C ok", call_log=call_log))
+    provider = ScriptedProvider(three_tool_calls(), FINAL)
+
+    cancel_during(AgentRuntime(provider, registry, max_iterations=10), tool_b)
+
+    assert tool_b.cancelled
+    assert tool_b.cleaned_up
+
+
 # --- argument validation -----------------------------------------------------
 
 RUN_TESTS_SCHEMA: dict[str, JSONValue] = {
