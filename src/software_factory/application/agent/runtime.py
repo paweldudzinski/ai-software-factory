@@ -66,6 +66,13 @@ class AgentRuntime:
 
             response = await self._provider.generate(runtime_request)
 
+            if not isinstance(response, LLMResponse):
+                # A broken provider is a bug in the adapter, not a bad model reply.
+                raise TypeError(
+                    f"Provider returned {type(response).__name__}, "
+                    f"expected LLMResponse."
+                )
+
             if response.stop_reason in [
                 StopReason.END_TURN,
                 StopReason.MAX_TOKENS,

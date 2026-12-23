@@ -393,15 +393,10 @@ def test_rejects_unsupported_stop_reason(
     assert len(provider.requests) == 1
 
 
-# Expected contract: a provider that returns None breaks the LLMProvider port.
-# That is a bug in the adapter, not a bad model response, so the runtime should
-# say so with a TypeError (like a tool returning a non-str result). Today it
-# fails later with an accidental AttributeError on `response.stop_reason`.
-@pytest.mark.xfail(
-    raises=AttributeError,
-    strict=True,
-    reason="runtime does not check the provider result yet",
-)
+# A provider that returns None breaks the LLMProvider port. That is a bug in the
+# adapter, not a bad model response, so the runtime says so with a TypeError
+# (like a tool returning a non-str result) instead of an accidental
+# AttributeError on `response.stop_reason`.
 def test_rejects_none_from_provider(registry: ToolRegistry) -> None:
     tool = RecordingTool("run_tests")
     registry.register(tool)
@@ -413,7 +408,7 @@ def test_rejects_none_from_provider(registry: ToolRegistry) -> None:
 
     message = str(exc_info.value)
     assert "LLMResponse" in message
-    assert "None" in message
+    assert "NoneType" in message
     # Nothing runs after the broken result and the provider is not asked again.
     assert tool.calls == []
     assert len(provider.requests) == 1
