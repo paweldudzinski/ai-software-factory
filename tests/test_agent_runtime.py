@@ -336,21 +336,6 @@ def test_raises_when_context_window_is_exceeded(registry: ToolRegistry) -> None:
         run_loop(provider, registry)
 
 
-def test_raises_when_tool_use_has_no_tool_blocks(registry: ToolRegistry) -> None:
-    provider = ScriptedProvider(make_response(StopReason.TOOL_USE))
-
-    with pytest.raises(RuntimeError, match="without any tool use blocks"):
-        run_loop(provider, registry)
-
-
-# Expected contract: TOOL_USE without a tool call contradicts itself just like
-# a final stop reason with one, so it should raise InvalidLLMResponseError.
-# The runtime still raises a plain RuntimeError, hence the strict xfail.
-@pytest.mark.xfail(
-    raises=RuntimeError,
-    strict=True,
-    reason="runtime raises RuntimeError instead of InvalidLLMResponseError",
-)
 @pytest.mark.parametrize(
     "content",
     [

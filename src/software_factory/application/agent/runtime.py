@@ -97,8 +97,8 @@ class AgentRuntime:
 
                 tool_use_blocks = self._extract_tool_use_blocks(response)
                 if not tool_use_blocks:
-                    raise RuntimeError(
-                        "LLM returned TOOL_USE without any tool use blocks."
+                    raise InvalidLLMResponseError(
+                        f"LLM returned {StopReason.TOOL_USE.value} without any tool use blocks."
                     )
 
                 messages.append(
