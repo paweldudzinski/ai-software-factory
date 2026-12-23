@@ -361,6 +361,43 @@ def test_rejects_tool_use_stop_reason_without_tool_use_block(
     assert len(provider.requests) == 1
 
 
+# Expected contract: a stop reason the runtime does not know (e.g. a value added
+# to the API later) must stop the loop instead of being silently ignored.
+# Today no branch matches it, so the loop just asks the provider again.
+@pytest.mark.xfail(
+    strict=True,
+    reason="unknown stop reason falls through and the provider is called again",
+)
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param([TextBlock(text="Partial answer.")], id="text-only"),
+        pytest.param(
+            [TextBlock(text="Running."), tool_use("run_tests", "toolu_1")],
+            id="with-tool-use",
+        ),
+    ],
+)
+def test_rejects_unsupported_stop_reason(
+    registry: ToolRegistry, content: list[ContentBlock]
+) -> None:
+    tool = RecordingTool("run_tests")
+    registry.register(tool)
+    # StopReason validation would reject this value, so bypass it with
+    # model_copy, like a provider that does not map stop reasons strictly.
+    response = make_response(StopReason.END_TURN).model_copy(
+        update={"content": content, "stop_reason": "future_reason"}
+    )
+    provider = ScriptedProvider(response, FINAL)
+
+    with pytest.raises(InvalidLLMResponseError, match="future_reason"):
+        run_loop(provider, registry)
+
+    # Rejected as a whole: no tool runs and the provider is not asked again.
+    assert tool.calls == []
+    assert len(provider.requests) == 1
+
+
 # --- tool loop ---------------------------------------------------------------
 
 
