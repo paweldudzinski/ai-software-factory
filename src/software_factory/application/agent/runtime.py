@@ -30,6 +30,10 @@ class ContextWindowExceededError(Exception):
     pass
 
 
+class InvalidLLMResponseError(Exception):
+    pass
+
+
 class AgentRuntime:
     def __init__(
         self,
@@ -68,6 +72,13 @@ class AgentRuntime:
                 StopReason.REFUSAL,
                 StopReason.STOP_SEQUENCE,
             ]:
+                # A final stop reason ends the turn, so a tool call would never
+                # run. The response contradicts itself, so reject it as a whole.
+                if self._extract_tool_use_blocks(response):
+                    raise InvalidLLMResponseError(
+                        f"LLM returned tool use blocks with final stop reason "
+                        f"{response.stop_reason.value}."
+                    )
                 return response
 
             if response.stop_reason == StopReason.PAUSE_TURN:

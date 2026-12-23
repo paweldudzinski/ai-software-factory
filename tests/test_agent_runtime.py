@@ -7,6 +7,7 @@ from pydantic import ValidationError
 from software_factory.application.agent.runtime import (
     AgentRuntime,
     ContextWindowExceededError,
+    InvalidLLMResponseError,
     MaxIterationsExceededError,
     UnsupportedStopReasonError,
 )
@@ -290,23 +291,10 @@ def test_returns_response_on_final_stop_reason(
     assert len(provider.requests) == 1
 
 
-# Expected contract: InvalidLLMResponseError does not exist yet, so the import
-# fails and the test is an expected failure. Once the exception is added, the
-# xfail turns into an XPASS (strict) and the type: ignore becomes unused, so
-# both pytest and mypy point at the marker to remove.
-@pytest.mark.xfail(
-    raises=ImportError,
-    strict=True,
-    reason="InvalidLLMResponseError is not implemented yet",
-)
 @pytest.mark.parametrize("stop_reason", FINAL_STOP_REASONS)
 def test_rejects_tool_use_block_with_final_stop_reason(
     registry: ToolRegistry, stop_reason: StopReason
 ) -> None:
-    from software_factory.application.agent.runtime import (  # type: ignore[attr-defined]
-        InvalidLLMResponseError,
-    )
-
     tool = RecordingTool("run_tests")
     registry.register(tool)
     # A final stop reason says the turn is over, yet the model asks for a tool:
@@ -318,7 +306,7 @@ def test_rejects_tool_use_block_with_final_stop_reason(
     )
     provider = ScriptedProvider(response, FINAL)
 
-    with pytest.raises(InvalidLLMResponseError):
+    with pytest.raises(InvalidLLMResponseError, match=stop_reason.value):
         run_loop(provider, registry)
 
     # Rejected as a whole: the tool never runs and nothing more is sent.
