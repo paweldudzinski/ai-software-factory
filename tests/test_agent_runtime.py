@@ -271,16 +271,15 @@ def test_rejects_max_iterations_below_one(max_iterations: int) -> None:
 
 # --- stop reasons ------------------------------------------------------------
 
+FINAL_STOP_REASONS = [
+    StopReason.END_TURN,
+    StopReason.MAX_TOKENS,
+    StopReason.REFUSAL,
+    StopReason.STOP_SEQUENCE,
+]
 
-@pytest.mark.parametrize(
-    "stop_reason",
-    [
-        StopReason.END_TURN,
-        StopReason.MAX_TOKENS,
-        StopReason.REFUSAL,
-        StopReason.STOP_SEQUENCE,
-    ],
-)
+
+@pytest.mark.parametrize("stop_reason", FINAL_STOP_REASONS)
 def test_returns_response_on_final_stop_reason(
     registry: ToolRegistry, stop_reason: StopReason
 ) -> None:
@@ -288,6 +287,42 @@ def test_returns_response_on_final_stop_reason(
     provider = ScriptedProvider(response)
 
     assert run_loop(provider, registry) is response
+    assert len(provider.requests) == 1
+
+
+# Expected contract: InvalidLLMResponseError does not exist yet, so the import
+# fails and the test is an expected failure. Once the exception is added, the
+# xfail turns into an XPASS (strict) and the type: ignore becomes unused, so
+# both pytest and mypy point at the marker to remove.
+@pytest.mark.xfail(
+    raises=ImportError,
+    strict=True,
+    reason="InvalidLLMResponseError is not implemented yet",
+)
+@pytest.mark.parametrize("stop_reason", FINAL_STOP_REASONS)
+def test_rejects_tool_use_block_with_final_stop_reason(
+    registry: ToolRegistry, stop_reason: StopReason
+) -> None:
+    from software_factory.application.agent.runtime import (  # type: ignore[attr-defined]
+        InvalidLLMResponseError,
+    )
+
+    tool = RecordingTool("run_tests")
+    registry.register(tool)
+    # A final stop reason says the turn is over, yet the model asks for a tool:
+    # the response contradicts itself, so neither half can be trusted.
+    response = make_response(
+        stop_reason,
+        TextBlock(text="Running the tests."),
+        tool_use("run_tests", "toolu_1"),
+    )
+    provider = ScriptedProvider(response, FINAL)
+
+    with pytest.raises(InvalidLLMResponseError):
+        run_loop(provider, registry)
+
+    # Rejected as a whole: the tool never runs and nothing more is sent.
+    assert tool.calls == []
     assert len(provider.requests) == 1
 
 
