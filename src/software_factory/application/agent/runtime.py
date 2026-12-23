@@ -122,6 +122,13 @@ class AgentRuntime:
 
                 continue
 
+            # A stop reason none of the branches above handles (e.g. a value
+            # added to the API later). Never guess its meaning or loop again:
+            # reject the response before any of its tool calls can run.
+            raise InvalidLLMResponseError(
+                f"LLM returned unsupported stop reason {response.stop_reason!r}."
+            )
+
         raise MaxIterationsExceededError(
             f"Agent exceeded {self._max_iterations} iterations."
         )

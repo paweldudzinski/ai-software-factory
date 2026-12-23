@@ -361,13 +361,8 @@ def test_rejects_tool_use_stop_reason_without_tool_use_block(
     assert len(provider.requests) == 1
 
 
-# Expected contract: a stop reason the runtime does not know (e.g. a value added
-# to the API later) must stop the loop instead of being silently ignored.
-# Today no branch matches it, so the loop just asks the provider again.
-@pytest.mark.xfail(
-    strict=True,
-    reason="unknown stop reason falls through and the provider is called again",
-)
+# A stop reason the runtime does not know (e.g. a value added to the API later)
+# must stop the loop instead of being ignored or treated as a known one.
 @pytest.mark.parametrize(
     "content",
     [
