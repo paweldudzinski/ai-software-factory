@@ -813,6 +813,139 @@ def test_runtime_can_be_reused_after_cancellation(registry: ToolRegistry) -> Non
     assert provider.requests[1].messages == REQUEST.messages
 
 
+# --- concurrency -------------------------------------------------------------
+
+
+class LookupTool:
+    """Shared tool whose result depends on its arguments, not on shared state."""
+
+    name = "lookup"
+    description = "Looks up a conversation."
+    input_schema: dict[str, JSONValue] = {
+        "type": "object",
+        "properties": {"conversation": {"type": "string"}},
+        "required": ["conversation"],
+    }
+
+    def __init__(self) -> None:
+        self.calls: list[dict[str, JSONValue]] = []
+
+    async def execute(self, args: dict[str, JSONValue]) -> str:
+        self.calls.append(args)
+        await asyncio.sleep(0)  # let the other execution run in between
+        return f"lookup result for {args['conversation']}"
+
+
+class ConversationProvider:
+    """
+    Answers each conversation based on its own history: the first call asks for
+    the lookup tool, the call with the tool result ends the turn.
+
+    Every call waits at a barrier for a call from the other execution, so both
+    executions are guaranteed to be in flight at the same time. If the runtime
+    ran them one after another, the barrier would time out instead of hanging.
+    """
+
+    def __init__(self, parties: int) -> None:
+        self.requests: list[LLMRequest] = []
+        self._barrier = asyncio.Barrier(parties)
+
+    async def generate(self, request: LLMRequest) -> LLMResponse:
+        self.requests.append(request)
+        async with asyncio.timeout(1):
+            await self._barrier.wait()
+
+        conversation = conversation_of(request)
+        last_block = request.messages[-1].content[-1]
+        if isinstance(last_block, ToolResultBlock):
+            return make_response(
+                StopReason.END_TURN, TextBlock(text=f"Done: {last_block.content}")
+            )
+        return make_response(
+            StopReason.TOOL_USE,
+            tool_use("lookup", f"toolu_{conversation}", conversation=conversation),
+        )
+
+
+def conversation_of(request: LLMRequest) -> str:
+    first_block = request.messages[0].content[0]
+    assert isinstance(first_block, TextBlock)
+    return first_block.text
+
+
+def request_for(conversation: str) -> LLMRequest:
+    return REQUEST.model_copy(
+        update={
+            "messages": [
+                LLMMessage(
+                    role=MessageRole.USER, content=[TextBlock(text=conversation)]
+                )
+            ]
+        }
+    )
+
+
+def test_concurrent_execute_calls_keep_histories_separate(
+    registry: ToolRegistry,
+) -> None:
+    tool = LookupTool()
+    registry.register(tool)
+    provider = ConversationProvider(parties=2)
+    runtime = AgentRuntime(provider, registry, max_iterations=10)
+    alpha, beta = request_for("alpha"), request_for("beta")
+
+    async def run_both() -> tuple[LLMResponse, LLMResponse]:
+        return await asyncio.gather(runtime.execute(alpha), runtime.execute(beta))
+
+    alpha_response, beta_response = asyncio.run(run_both())
+
+    # Each execution ends with its own response.
+    assert alpha_response.content == [TextBlock(text="Done: lookup result for alpha")]
+    assert beta_response.content == [TextBlock(text="Done: lookup result for beta")]
+
+    # The shared tool ran once per execution, with that execution's arguments.
+    assert sorted(str(call["conversation"]) for call in tool.calls) == [
+        "alpha",
+        "beta",
+    ]
+
+    # The executions really interleaved: both first calls came before any
+    # second call.
+    assert [len(request.messages) for request in provider.requests] == [1, 1, 3, 3]
+
+    # Each follow-up request carries only its own conversation, in order.
+    follow_ups = {
+        conversation_of(request): request.messages for request in provider.requests[2:]
+    }
+    for conversation, original in (("alpha", alpha), ("beta", beta)):
+        assert follow_ups[conversation] == [
+            *original.messages,
+            LLMMessage(
+                role=MessageRole.ASSISTANT,
+                content=[
+                    tool_use(
+                        "lookup",
+                        f"toolu_{conversation}",
+                        conversation=conversation,
+                    )
+                ],
+            ),
+            LLMMessage(
+                role=MessageRole.USER,
+                content=[
+                    ToolResultBlock(
+                        tool_use_id=f"toolu_{conversation}",
+                        content=f"lookup result for {conversation}",
+                    )
+                ],
+            ),
+        ]
+
+    # The callers' requests are untouched.
+    assert alpha.messages == request_for("alpha").messages
+    assert beta.messages == request_for("beta").messages
+
+
 # --- argument validation -----------------------------------------------------
 
 RUN_TESTS_SCHEMA: dict[str, JSONValue] = {
