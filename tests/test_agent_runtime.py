@@ -343,6 +343,39 @@ def test_raises_when_tool_use_has_no_tool_blocks(registry: ToolRegistry) -> None
         run_loop(provider, registry)
 
 
+# Expected contract: TOOL_USE without a tool call contradicts itself just like
+# a final stop reason with one, so it should raise InvalidLLMResponseError.
+# The runtime still raises a plain RuntimeError, hence the strict xfail.
+@pytest.mark.xfail(
+    raises=RuntimeError,
+    strict=True,
+    reason="runtime raises RuntimeError instead of InvalidLLMResponseError",
+)
+@pytest.mark.parametrize(
+    "content",
+    [
+        pytest.param([], id="empty"),
+        pytest.param([TextBlock(text="I will run the tests.")], id="text-only"),
+    ],
+)
+def test_rejects_tool_use_stop_reason_without_tool_use_block(
+    registry: ToolRegistry, content: list[ContentBlock]
+) -> None:
+    tool = RecordingTool("run_tests")
+    registry.register(tool)
+    response = make_response(StopReason.TOOL_USE).model_copy(
+        update={"content": content}
+    )
+    provider = ScriptedProvider(response, FINAL)
+
+    with pytest.raises(InvalidLLMResponseError, match=StopReason.TOOL_USE.value):
+        run_loop(provider, registry)
+
+    # Rejected as a whole: no tool runs and nothing more is sent.
+    assert tool.calls == []
+    assert len(provider.requests) == 1
+
+
 # --- tool loop ---------------------------------------------------------------
 
 
